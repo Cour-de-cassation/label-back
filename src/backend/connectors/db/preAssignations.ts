@@ -1,6 +1,7 @@
 import { Filter, ObjectId } from 'mongodb';
 import { preAssignationType } from '@src/core';
 import { mongo } from '../../utils';
+import { lookupUsers } from './projection';
 
 const preAssignations = () => mongo.getDb().collection<preAssignationType>('preAssignations');
 
@@ -21,15 +22,7 @@ export async function findPreAssignationsWithUserName() {
   return preAssignations()
     .aggregate<{ preAssignation: preAssignationType; userName: string }>([
       { $replaceWith: { preAssignation: '$$ROOT' } },
-      {
-        $lookup: {
-          from: 'users',
-          localField: 'preAssignation.userId',
-          foreignField: '_id',
-          as: 'user',
-          pipeline: [{ $project: { name: 1 } }],
-        },
-      },
+      lookupUsers({ localField: 'preAssignation.userId', as: 'user', projection: { name: 1 } }),
       { $unwind: '$user' },
       { $project: { preAssignation: 1, userName: '$user.name' } },
     ])

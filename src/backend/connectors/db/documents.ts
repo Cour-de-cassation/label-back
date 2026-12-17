@@ -1,7 +1,9 @@
 import { Document, Filter, ObjectId } from 'mongodb';
-import { assignationType, documentType, treatmentType, userType } from '@src/core';
+import { assignationType, documentType, treatmentType } from '@src/core';
 import { mongo } from '../../utils';
-import { buildProjection } from './projection';
+import { buildProjection, findById, lookupUsers } from './projection';
+
+type documentStatusType = documentType['status'];
 
 const documents = () => mongo.getDb().collection<documentType>('documents');
 
@@ -16,29 +18,36 @@ export async function insertDocument(document: documentType) {
   await documents().insertOne(document);
 }
 
+type findDocumentsOptionsType = { limit?: number; sort?: { field: string; direction: 1 | -1 } };
+
+export async function findDocuments(
+  filter?: Filter<documentType>,
+  options?: findDocumentsOptionsType,
+): Promise<documentType[]>;
+export async function findDocuments<K extends keyof documentType>(
+  filter: Filter<documentType>,
+  options: findDocumentsOptionsType & { projection: K[] },
+): Promise<Pick<documentType, K | '_id'>[]>;
 export async function findDocuments(
   filter: Filter<documentType> = {},
-  limit?: number,
-  sort?: { field: string; direction: 1 | -1 },
+  { limit, sort, projection }: findDocumentsOptionsType & { projection?: Array<keyof documentType> } = {},
 ) {
-  const cursor = documents().find(filter);
+  const cursor = documents().find(filter, projection ? { projection: buildProjection(projection) } : {});
   if (sort !== undefined) cursor.sort(sort.field, sort.direction);
   return (limit !== undefined ? cursor.limit(limit) : cursor).toArray();
-}
-
-export async function findDocumentsProjection<K extends keyof documentType>(filter: Filter<documentType>, fields: K[]) {
-  return documents()
-    .find(filter)
-    .project<Pick<documentType, K | '_id'>>(buildProjection<documentType>(fields))
-    .toArray();
 }
 
 export async function findDocument(filter: Filter<documentType>) {
   return (await documents().findOne(filter)) ?? undefined;
 }
 
-export async function findDocumentById(_id: ObjectId) {
-  const document = await documents().findOne({ _id });
+export async function findDocumentById(_id: ObjectId): Promise<documentType>;
+export async function findDocumentById<K extends keyof documentType>(
+  _id: ObjectId,
+  projection: K[],
+): Promise<Pick<documentType, K | '_id'>>;
+export async function findDocumentById(_id: ObjectId, projection?: Array<keyof documentType>) {
+  const document = await documents().findOne({ _id }, projection ? { projection: buildProjection(projection) } : {});
   if (!document) {
     throw new Error(`No matching documents for _id ${_id}`);
   }
@@ -49,18 +58,29 @@ export async function countDocuments(filter: Filter<documentType> = {}) {
   return documents().countDocuments(filter);
 }
 
+/** Number of documents of each status (0 for the statuses without document) */
+export async function countDocumentsByStatus() {
+  const counts = await documents()
+    .aggregate<{ _id: documentStatusType; count: number }>([{ $group: { _id: '$status', count: { $sum: 1 } } }])
+    .toArray();
+  return Object.fromEntries([
+    ...DOCUMENT_STATUSES.map((status) => [status, 0]),
+    ...counts.map(({ _id, count }) => [_id, count]),
+  ]) as Record<documentStatusType, number>;
+}
+
+const DOCUMENT_STATUSES: documentStatusType[] = [
+  'loaded',
+  'free',
+  'pending',
+  'saved',
+  'locked',
+  'toBeConfirmed',
+  'done',
+];
+
 const lookupAssignations: Document = {
   $lookup: { from: 'assignations', localField: '_id', foreignField: 'documentId', as: 'assignations' },
-};
-
-const lookupAssignedUsers: Document = {
-  $lookup: {
-    from: 'users',
-    localField: 'assignations.userId',
-    foreignField: '_id',
-    as: 'assignedUsers',
-    pipeline: [{ $project: { name: 1 } }],
-  },
 };
 
 const lookupTreatments: Document = {
@@ -73,14 +93,11 @@ const lookupTreatments: Document = {
   },
 };
 
-function projectFields<K extends keyof documentType>(fields?: K[]): Document[] {
-  return fields ? [{ $project: buildProjection<documentType>(fields) }] : [];
-}
-
-type documentWithAssignationsType<K extends keyof documentType> = Pick<documentType, K | '_id'> & {
-  assignations: assignationType[];
-  assignedUsers: Pick<userType, '_id' | 'name'>[];
-};
+const lookupAssignedUsers = lookupUsers({
+  localField: 'assignations.userId',
+  as: 'assignedUsers',
+  projection: { name: 1 },
+});
 
 /** Names of the users of the given assignations (as `$$assignation` items), skipping missing users */
 function assignedUserNames(assignationsExpression: unknown, userIdPath = '$$assignation.userId') {
@@ -90,16 +107,7 @@ function assignedUserNames(assignationsExpression: unknown, userIdPath = '$$assi
         $map: {
           input: assignationsExpression,
           as: 'assignation',
-          in: {
-            $getField: {
-              field: 'name',
-              input: {
-                $first: {
-                  $filter: { input: '$assignedUsers', as: 'user', cond: { $eq: ['$$user._id', userIdPath] } },
-                },
-              },
-            },
-          },
+          in: { $getField: { field: 'name', input: findById('$assignedUsers', userIdPath, 'user') } },
         },
       },
       as: 'name',
@@ -121,15 +129,7 @@ const addHumanTreatments: Document = {
                 as: 'assignation',
                 in: {
                   userId: '$$assignation.userId',
-                  treatment: {
-                    $first: {
-                      $filter: {
-                        input: '$treatments',
-                        as: 'treatment',
-                        cond: { $eq: ['$$treatment._id', '$$assignation.treatmentId'] },
-                      },
-                    },
-                  },
+                  treatment: findById('$treatments', '$$assignation.treatmentId', 'treatment'),
                 },
               },
             },
@@ -147,12 +147,6 @@ const addHumanTreatments: Document = {
 function ifAssigned(expression: unknown) {
   return { $cond: [{ $gt: [{ $size: '$assignations' }, 0] }, expression, '$$REMOVE'] };
 }
-
-const humanTreatmentsSummary = {
-  totalTreatmentDuration: ifAssigned({ $sum: '$humanTreatments.treatment.duration' }),
-  lastTreatmentDate: ifAssigned({ $last: '$humanTreatments.treatment.lastUpdateDate' }),
-  userNames: assignedUserNames('$humanTreatments'),
-};
 
 const lookupTreatmentsSummaries: Document = {
   $lookup: {
@@ -175,172 +169,120 @@ const lookupTreatmentsSummaries: Document = {
   },
 };
 
-/** Untreated documents with the names of the assigned users (none for free documents) */
-export async function findUntreatedDocuments() {
-  return documents()
-    .aggregate<{
-      document: Pick<
-        documentType,
-        '_id' | 'creationDate' | 'documentNumber' | 'publicationCategory' | 'source' | 'route' | 'status'
-      > & {
-        decisionDate?: documentType['decisionMetadata']['date'];
-        occultationBlock?: documentType['decisionMetadata']['occultationBlock'];
-        jurisdiction: documentType['decisionMetadata']['jurisdiction'];
-      };
-      userNames: string[];
-    }>([
-      { $match: { status: { $in: ['free', 'pending', 'saved', 'locked'] } } },
-      lookupAssignations,
-      lookupAssignedUsers,
-      {
-        $project: {
-          _id: 0,
-          document: {
-            _id: '$_id',
-            creationDate: '$creationDate',
-            decisionDate: '$decisionMetadata.date',
-            documentNumber: '$documentNumber',
-            occultationBlock: '$decisionMetadata.occultationBlock',
-            jurisdiction: '$decisionMetadata.jurisdiction',
-            publicationCategory: '$publicationCategory',
-            source: '$source',
-            route: '$route',
-            status: '$status',
-          },
-          // Assignations of free documents are not relevant
-          userNames: { $cond: [{ $eq: ['$status', 'free'] }, [], assignedUserNames('$assignations')] },
-        },
-      },
-    ])
-    .toArray();
-}
+export type documentRowType = {
+  document: Pick<
+    documentType,
+    '_id' | 'creationDate' | 'documentNumber' | 'publicationCategory' | 'route' | 'source' | 'status'
+  > & {
+    reviewStatus?: documentType['reviewStatus'];
+    decisionDate?: documentType['decisionMetadata']['date'];
+    jurisdiction: documentType['decisionMetadata']['jurisdiction'];
+    occultationBlock?: documentType['decisionMetadata']['occultationBlock'];
+    appealNumber?: documentType['decisionMetadata']['appealNumber'];
+    chamberName?: documentType['decisionMetadata']['chamberName'];
+  };
+  userNames?: string[];
+  totalTreatmentDuration?: number;
+  lastTreatmentDate?: number;
+  statistic?: {
+    subAnnotationsNonSensitiveCount?: number;
+    surAnnotationsCount?: number;
+    subAnnotationsSensitiveCount?: number;
+  };
+  humanTreatmentsCount?: number;
+  humanTreatmentIds?: ObjectId[];
+};
 
-/** Documents to be confirmed with the summary of their human treatments */
-export async function findToBeConfirmedDocuments() {
-  return documents()
-    .aggregate<{
-      document: Pick<documentType, '_id' | 'documentNumber' | 'publicationCategory' | 'route' | 'reviewStatus'> & {
-        jurisdiction: documentType['decisionMetadata']['jurisdiction'];
-        occultationBlock?: documentType['decisionMetadata']['occultationBlock'];
-      };
-      totalTreatmentDuration?: number;
-      lastTreatmentDate?: number;
-      userNames: string[];
-    }>([
-      { $match: { status: 'toBeConfirmed' } },
-      lookupAssignations,
-      lookupAssignedUsers,
-      lookupTreatmentsSummaries,
-      addHumanTreatments,
-      {
-        $project: {
-          _id: 0,
-          document: {
-            _id: '$_id',
-            documentNumber: '$documentNumber',
-            jurisdiction: '$decisionMetadata.jurisdiction',
-            occultationBlock: '$decisionMetadata.occultationBlock',
-            publicationCategory: '$publicationCategory',
-            route: '$route',
-            reviewStatus: '$reviewStatus',
-          },
-          ...humanTreatmentsSummary,
-        },
-      },
-    ])
-    .toArray();
+/** Metadata of a document shown in the lists; `reviewStatus` holds user names so it is optional */
+export function documentRowProjection({ withReviewStatus }: { withReviewStatus: boolean }) {
+  return {
+    _id: '$_id',
+    creationDate: '$creationDate',
+    decisionDate: '$decisionMetadata.date',
+    documentNumber: '$documentNumber',
+    jurisdiction: '$decisionMetadata.jurisdiction',
+    occultationBlock: '$decisionMetadata.occultationBlock',
+    appealNumber: '$decisionMetadata.appealNumber',
+    chamberName: '$decisionMetadata.chamberName',
+    publicationCategory: '$publicationCategory',
+    route: '$route',
+    source: '$source',
+    status: '$status',
+    ...(withReviewStatus ? { reviewStatus: '$reviewStatus' } : {}),
+  };
 }
 
 /**
- * Treated documents with the summary of their human treatments.
- * The annotations counts come from the human treatment when there is only one; when there are several,
- * `humanTreatmentIds` (sorted by order) is returned instead so the counts can be aggregated with the settings.
+ * Documents matching the filter as list rows:
+ * - `withUserInfo`: names of the assigned users (none for free documents) and review status
+ * - `withTreatmentsSummary`: total duration and last date of the human treatments
+ * - `withAnnotationsCounts`: annotations counts of the human treatment when there is only one; when there are
+ *   several, `humanTreatmentIds` (sorted by order) is returned instead so the counts can be aggregated with the settings
  */
-export async function findTreatedDocuments() {
+export async function findDocumentRows({
+  filter,
+  withUserInfo = false,
+  withTreatmentsSummary = false,
+  withAnnotationsCounts = false,
+}: {
+  filter: Filter<documentType>;
+  withUserInfo?: boolean;
+  withTreatmentsSummary?: boolean;
+  withAnnotationsCounts?: boolean;
+}) {
+  const withTreatments = withTreatmentsSummary || withAnnotationsCounts;
   return documents()
-    .aggregate<{
-      document: Pick<
-        documentType,
-        '_id' | 'creationDate' | 'documentNumber' | 'publicationCategory' | 'reviewStatus' | 'route' | 'source'
-      > & {
-        jurisdiction: documentType['decisionMetadata']['jurisdiction'];
-        occultationBlock?: documentType['decisionMetadata']['occultationBlock'];
-      };
-      totalTreatmentDuration?: number;
-      lastTreatmentDate?: number;
-      statistic: {
-        subAnnotationsNonSensitiveCount?: number;
-        surAnnotationsCount?: number;
-        subAnnotationsSensitiveCount?: number;
-      };
-      userNames: string[];
-      humanTreatmentsCount?: number;
-      humanTreatmentIds?: ObjectId[];
-    }>([
-      { $match: { status: 'done' } },
-      lookupAssignations,
-      lookupAssignedUsers,
-      lookupTreatmentsSummaries,
-      addHumanTreatments,
-      {
-        $set: {
-          singleHumanTreatment: {
-            $cond: [{ $eq: [{ $size: '$humanTreatments' }, 1] }, { $first: '$humanTreatments.treatment' }, null],
-          },
-        },
-      },
-      {
-        $project: {
-          _id: 0,
-          document: {
-            _id: '$_id',
-            creationDate: '$creationDate',
-            documentNumber: '$documentNumber',
-            jurisdiction: '$decisionMetadata.jurisdiction',
-            occultationBlock: '$decisionMetadata.occultationBlock',
-            publicationCategory: '$publicationCategory',
-            reviewStatus: '$reviewStatus',
-            route: '$route',
-            source: '$source',
-          },
-          ...humanTreatmentsSummary,
-          statistic: {
-            subAnnotationsNonSensitiveCount: '$singleHumanTreatment.subAnnotationsNonSensitiveCount',
-            surAnnotationsCount: '$singleHumanTreatment.surAnnotationsCount',
-            subAnnotationsSensitiveCount: '$singleHumanTreatment.subAnnotationsSensitiveCount',
-          },
-          humanTreatmentsCount: ifAssigned({ $size: '$humanTreatments' }),
-          humanTreatmentIds: {
-            $cond: [{ $gt: [{ $size: '$humanTreatments' }, 1] }, '$humanTreatments.treatment._id', '$$REMOVE'],
-          },
-        },
-      },
-    ])
-    .toArray();
-}
-
-/** Publishable documents (filtered by the caller) flattened for the publication list */
-export async function findPublishableDocuments(filter: Filter<documentType>) {
-  return documents()
-    .aggregate<
-      Pick<documentType, '_id' | 'creationDate' | 'documentNumber' | 'publicationCategory' | 'route' | 'status'> & {
-        appealNumber?: documentType['decisionMetadata']['appealNumber'];
-        chamberName?: documentType['decisionMetadata']['chamberName'];
-        jurisdiction: documentType['decisionMetadata']['jurisdiction'];
-      }
-    >([
+    .aggregate<documentRowType>([
       { $match: filter },
+      ...(withUserInfo || withTreatments ? [lookupAssignations] : []),
+      ...(withUserInfo ? [lookupAssignedUsers] : []),
+      ...(withTreatments ? [lookupTreatmentsSummaries, addHumanTreatments] : []),
+      ...(withAnnotationsCounts
+        ? [
+            {
+              $set: {
+                singleHumanTreatment: {
+                  $cond: [{ $eq: [{ $size: '$humanTreatments' }, 1] }, { $first: '$humanTreatments.treatment' }, null],
+                },
+              },
+            },
+          ]
+        : []),
       {
         $project: {
-          _id: 1,
-          appealNumber: '$decisionMetadata.appealNumber',
-          chamberName: '$decisionMetadata.chamberName',
-          jurisdiction: '$decisionMetadata.jurisdiction',
-          creationDate: 1,
-          documentNumber: 1,
-          publicationCategory: 1,
-          route: 1,
-          status: 1,
+          _id: 0,
+          document: documentRowProjection({ withReviewStatus: withUserInfo }),
+          ...(withUserInfo
+            ? {
+                // Assignations of free documents are not relevant
+                userNames: {
+                  $cond: [
+                    { $eq: ['$status', 'free'] },
+                    [],
+                    assignedUserNames(withTreatments ? '$humanTreatments' : '$assignations'),
+                  ],
+                },
+              }
+            : {}),
+          ...(withTreatmentsSummary
+            ? {
+                totalTreatmentDuration: ifAssigned({ $sum: '$humanTreatments.treatment.duration' }),
+                lastTreatmentDate: ifAssigned({ $last: '$humanTreatments.treatment.lastUpdateDate' }),
+              }
+            : {}),
+          ...(withAnnotationsCounts
+            ? {
+                statistic: {
+                  subAnnotationsNonSensitiveCount: '$singleHumanTreatment.subAnnotationsNonSensitiveCount',
+                  surAnnotationsCount: '$singleHumanTreatment.surAnnotationsCount',
+                  subAnnotationsSensitiveCount: '$singleHumanTreatment.subAnnotationsSensitiveCount',
+                },
+                humanTreatmentsCount: ifAssigned({ $size: '$humanTreatments' }),
+                humanTreatmentIds: {
+                  $cond: [{ $gt: [{ $size: '$humanTreatments' }, 1] }, '$humanTreatments.treatment._id', '$$REMOVE'],
+                },
+              }
+            : {}),
         },
       },
     ])
@@ -348,19 +290,18 @@ export async function findPublishableDocuments(filter: Filter<documentType>) {
 }
 
 /**
- * Documents with their assignations, assigned users and treatments
- * sorted by order. Throws if a document has no treatment.
+ * Documents with their assignations and treatments sorted by order, optionally restricted to the documents
+ * assigned to a user. Throws if a document has no treatment.
  */
-export async function findDocumentsWithTreatments<K extends keyof documentType = keyof documentType>(
+export async function findDocumentsWithTreatments(
   filter: Filter<documentType>,
-  fields?: K[],
+  { assignedUserId }: { assignedUserId?: ObjectId } = {},
 ) {
   const documentsWithTreatments = await documents()
-    .aggregate<documentWithAssignationsType<K> & { treatments: treatmentType[] }>([
+    .aggregate<documentType & { assignations: assignationType[]; treatments: treatmentType[] }>([
       { $match: filter },
-      ...projectFields(fields),
       lookupAssignations,
-      lookupAssignedUsers,
+      ...(assignedUserId ? [{ $match: { 'assignations.userId': assignedUserId } }] : []),
       lookupTreatments,
     ])
     .toArray();

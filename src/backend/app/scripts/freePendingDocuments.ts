@@ -3,7 +3,7 @@ import { dateBuilder, documentModule } from '@src/core';
 import { documentService } from '../../modules/document';
 import { logger } from '../../utils';
 import { TechLog } from '@src/backend/utils/logger/loggerType';
-import { findDocumentsProjection } from '../../connectors/db/documents';
+import { findDocuments } from '../../connectors/db/documents';
 
 export { freePendingDocuments };
 
@@ -24,7 +24,7 @@ async function freePendingDocuments() {
     ...loggerTech,
     message: 'Fetching pending documents',
   });
-  const pendingDocuments = await findDocumentsProjection({ status: 'pending' }, ['_id', 'updateDate']);
+  const pendingDocuments = await findDocuments({ status: 'pending' }, { projection: ['_id', 'updateDate'] });
   logger.info({
     ...loggerTech,
     message: `${pendingDocuments.length} documents fetched`,

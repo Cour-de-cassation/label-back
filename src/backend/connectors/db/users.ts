@@ -13,12 +13,18 @@ export async function insertUser(user: userType) {
   await users().insertOne(user);
 }
 
-export async function findUsers(filter: Filter<userType> = {}) {
-  return users().find(filter).toArray();
-}
-
-export async function findUsersProjection<K extends keyof userType>(filter: Filter<userType>, fields: K[]) {
-  return users().find(filter).project<Pick<userType, K | '_id'>>(buildProjection<userType>(fields)).toArray();
+export async function findUsers(filter?: Filter<userType>): Promise<userType[]>;
+export async function findUsers<K extends keyof userType>(
+  filter: Filter<userType>,
+  options: { projection: K[] },
+): Promise<Pick<userType, K | '_id'>[]>;
+export async function findUsers(
+  filter: Filter<userType> = {},
+  { projection }: { projection?: Array<keyof userType> } = {},
+) {
+  return users()
+    .find(filter, projection ? { projection: buildProjection(projection) } : {})
+    .toArray();
 }
 
 export async function findUser(filter: Filter<userType>) {

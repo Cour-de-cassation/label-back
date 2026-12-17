@@ -60,21 +60,22 @@ const treatmentService = {
     return findTreatments({ documentId });
   },
 
-  async resetTreatmentLastUpdateDate(treatmentId: treatmentType['_id']) {
-    await updateTreatmentById(treatmentId, { lastUpdateDate: new Date().getTime() });
-  },
+  /** Marks the treatment as being worked on; the elapsed time is added to its duration only if the user was active */
+  async trackTreatmentActivity(treatmentId: treatmentType['_id'], { isActive }: { isActive: boolean }) {
+    const now = new Date().getTime();
+    if (!isActive) {
+      await updateTreatmentById(treatmentId, { lastUpdateDate: now });
+      return;
+    }
 
-  async updateTreatmentDuration(treatmentId: treatmentType['_id']) {
     const treatment = await findTreatmentById(treatmentId);
-    const now = new Date();
-    const elapsedTimeSinceLastUpdate = now.getTime() - treatment.lastUpdateDate;
-
+    const elapsedTimeSinceLastUpdate = now - treatment.lastUpdateDate;
     const duration =
       elapsedTimeSinceLastUpdate < treatmentModule.lib.getTimeThresholdToUpdateDuration()
         ? elapsedTimeSinceLastUpdate + treatment.duration
         : treatment.duration;
 
-    await updateTreatmentById(treatmentId, { duration, lastUpdateDate: now.getTime() });
+    await updateTreatmentById(treatmentId, { duration, lastUpdateDate: now });
   },
 
   async updateTreatmentForDocumentIdAndUserId(

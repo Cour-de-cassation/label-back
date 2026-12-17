@@ -56,7 +56,7 @@ async function extractRouteForCivilJurisdiction({
     return 'exhaustive';
   }
 
-  const freeDocuments = await documentService.countFreeDocuments();
+  const freeDocuments = (await documentService.countDocumentsByStatus()).free;
   const targetFreeDocuments = 15000;
   const nonSensibleMinimumRatio = 0.01;
   const sensibleMinimumRatio = 0.1;

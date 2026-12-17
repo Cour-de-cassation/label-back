@@ -7,12 +7,13 @@ import { ssoService } from '../modules/sso';
 import { settingsLoader } from '../lib/settingsLoader';
 import { assignationService } from '../modules/assignation';
 import { documentService } from '../modules/document';
+import { documentViews, documentViewType } from '../modules/document/service/fetchDocumentRows';
+import { assertAnnotatorStatusTransition } from '../modules/document/service/assertAnnotatorStatusTransition';
 import { problemReportService } from '../modules/problemReport';
 import { statisticService } from '../modules/statistic';
 import { treatmentService } from '../modules/treatment';
 import { userService } from '../modules/user';
 import { preAssignationService } from '../modules/preAssignation';
-import { userModule } from '@src/core';
 import { ObjectId } from 'mongodb';
 
 export { buildApi };
@@ -21,13 +22,13 @@ const API_BASE_URL = '/label/api';
 
 function buildApi(app: Express) {
   app.get(
-    `${API_BASE_URL}/adminBadgeCounts`,
+    `${API_BASE_URL}/counts`,
     withAuth(['admin', 'scrutator'], async (user, req, res) => {
-      const [unreadProblemReportsCount, toBeConfirmedDocumentsCount] = await Promise.all([
+      const [documents, unreadProblemReports] = await Promise.all([
+        documentService.countDocumentsByStatus(),
         problemReportService.countUnreadProblemReports(),
-        documentService.countToBeConfirmedDocuments(),
       ]);
-      res.status(200).json({ unreadProblemReportsCount, toBeConfirmedDocumentsCount });
+      res.status(200).json({ documents, unreadProblemReports });
     }),
   );
 
@@ -75,23 +76,14 @@ function buildApi(app: Express) {
     }),
   );
 
-  app.get(`${API_BASE_URL}/anonymizedDocumentText`, async (req, res, next) => {
-    try {
-      const { documentId } = parseQuery(req.query);
+  app.get(
+    `${API_BASE_URL}/anonymizedDocumentText`,
+    withAuth(['admin', 'scrutator', 'publicator'], async (user, req, res) => {
+      const { documentId } = req.query as any;
       const result = await documentService.fetchAnonymizedDocumentText(new ObjectId(documentId));
       res.status(200).json(result);
-    } catch (error) {
-      handleError(error, res, next);
-      logger.error({
-        operations: ['other', `buildController`],
-        path: `./src/backend/api/buildApi.ts`,
-        message: error instanceof Error ? error.message : `${error}`,
-        stack: error instanceof Error ? error.stack : undefined,
-      });
-      res.status((error as any).statusCode || 500);
-      next(error);
-    }
-  });
+    }),
+  );
 
   app.get(
     `${API_BASE_URL}/availableStatisticFilters`,
@@ -116,10 +108,12 @@ function buildApi(app: Express) {
 
   app.get(
     `${API_BASE_URL}/documentStatus`,
-    withAuth(['admin', 'annotator', 'publicator'], async (user, req, res) => {
-      const { documentId } = req.query as any;
-      const document = await documentService.fetchDocument(new ObjectId(documentId));
-      res.status(200).json(document.status);
+    withAuth(['admin', 'annotator'], async (user, req, res) => {
+      const documentId = new ObjectId((req.query as any).documentId);
+      if (user.role !== 'admin') {
+        await assertDocumentIsAssignedTo(user, documentId);
+      }
+      res.status(200).json(await documentService.fetchDocumentStatus(documentId));
     }),
   );
 
@@ -159,14 +153,6 @@ function buildApi(app: Express) {
   );
 
   app.get(
-    `${API_BASE_URL}/summary`,
-    withAuth(['admin', 'scrutator'], async (user, req, res) => {
-      const result = await statisticService.fetchSummary();
-      res.status(200).json(result);
-    }),
-  );
-
-  app.get(
     `${API_BASE_URL}/personalStatistics`,
     withAuth(['admin', 'annotator', 'scrutator'], async (user, req, res) => {
       const settings = settingsLoader.getSettings();
@@ -176,34 +162,14 @@ function buildApi(app: Express) {
   );
 
   app.get(
-    `${API_BASE_URL}/publishableDocuments`,
-    withAuth(['admin', 'publicator'], async (user, req, res) => {
-      const result = await documentService.fetchPublishableDocuments();
-      res.status(200).json(result);
-    }),
-  );
-
-  app.get(
-    `${API_BASE_URL}/toBeConfirmedDocuments`,
-    withAuth(['admin', 'scrutator'], async (user, req, res) => {
-      const result = await documentService.fetchToBeConfirmedDocuments();
-      res.status(200).json(result);
-    }),
-  );
-
-  app.get(
-    `${API_BASE_URL}/treatedDocuments`,
-    withAuth(['admin', 'scrutator'], async (user, req, res) => {
-      const settings = settingsLoader.getSettings();
-      const result = await documentService.fetchTreatedDocuments(settings);
-      res.status(200).json(result);
-    }),
-  );
-
-  app.get(
-    `${API_BASE_URL}/untreatedDocuments`,
-    withAuth(['admin', 'scrutator'], async (user, req, res) => {
-      const result = await documentService.fetchUntreatedDocuments();
+    `${API_BASE_URL}/documents`,
+    withAuth(['admin', 'scrutator', 'publicator'], async (user, req, res) => {
+      const { view } = req.query as { view: documentViewType };
+      if (!Object.prototype.hasOwnProperty.call(documentViews, view)) {
+        throw new HttpError(400, `Unknown documents view "${view}"`);
+      }
+      assertRole(user, documentViews[view].roles);
+      const result = await documentService.fetchDocumentRows(view, settingsLoader.getSettings());
       res.status(200).json(result);
     }),
   );
@@ -237,15 +203,6 @@ function buildApi(app: Express) {
         userId: new ObjectId(userId),
       });
       const result = await documentService.updateDocumentStatus(new ObjectId(documentId), 'saved');
-      res.status(201).json(result);
-    }),
-  );
-
-  app.post(
-    `${API_BASE_URL}/createUser`,
-    withAuth(['admin'], async (user, req, res) => {
-      const { name, email, role } = req.body;
-      const result = await userService.createUser({ name, email, role });
       res.status(201).json(result);
     }),
   );
@@ -306,51 +263,26 @@ function buildApi(app: Express) {
   );
 
   app.post(
-    `${API_BASE_URL}/resetTreatmentLastUpdateDate`,
+    `${API_BASE_URL}/treatmentActivity`,
     withAuth(['admin', 'annotator'], async (user, req, res) => {
-      const { assignationId } = req.body;
-      const assignation = await assignationService.fetchAssignation(new ObjectId(assignationId));
-
-      if (!new ObjectId(user._id).equals(assignation.userId)) {
-        throw new Error(
-          `User ${user._id.toHexString()} is trying to update a treatment that is not assigned to him/her`,
-        );
-      }
-
-      const result = await treatmentService.resetTreatmentLastUpdateDate(assignation.treatmentId);
-      res.status(201).json(result);
-    }),
-  );
-
-  app.post(
-    `${API_BASE_URL}/updateAssignationDocumentStatus`,
-    withAuth(['admin'], async (user, req, res) => {
-      const { assignationId, status } = req.body;
-      const result = await assignationService.updateAssignationDocumentStatus(new ObjectId(assignationId), status);
-      res.status(201).json(result);
+      const { assignationId, isActive } = req.body;
+      const assignation = await fetchAssignationOwnedBy(user, new ObjectId(assignationId));
+      await treatmentService.trackTreatmentActivity(assignation.treatmentId, { isActive: !!isActive });
+      res.status(201).send();
     }),
   );
 
   app.post(
     `${API_BASE_URL}/updateDocumentStatus`,
-    withAuth(['admin', 'annotator', 'publicator'], async (user, req, res) => {
-      const { documentId, status } = req.body;
-      if (user.role !== 'admin' && user.role !== 'publicator') {
-        await assignationService.assertDocumentIsAssignatedToUser({
-          documentId: new ObjectId(documentId),
-          userId: new ObjectId(user._id),
-        });
+    withAuth(['admin', 'annotator'], async (user, req, res) => {
+      const { status } = req.body;
+      const documentId = new ObjectId(req.body.documentId);
+      if (user.role !== 'admin') {
+        await assertDocumentIsAssignedTo(user, documentId);
+        const document = await documentService.fetchDocument(documentId);
+        assertAnnotatorStatusTransition(document, status);
       }
-      const result = await documentService.updateDocumentStatus(new ObjectId(documentId), status);
-      res.status(201).json(result);
-    }),
-  );
-
-  app.post(
-    `${API_BASE_URL}/updateDocumentRoute`,
-    withAuth(['admin'], async (user, req, res) => {
-      const { documentId, route } = req.body;
-      const result = await documentService.updateDocumentRoute(new ObjectId(documentId), route);
+      const result = await documentService.updateDocumentStatus(documentId, status);
       res.status(201).json(result);
     }),
   );
@@ -365,55 +297,24 @@ function buildApi(app: Express) {
   );
 
   app.post(
-    `${API_BASE_URL}/updateTreatmentDuration`,
+    `${API_BASE_URL}/updateTreatment`,
     withAuth(['admin', 'annotator'], async (user, req, res) => {
-      const { assignationId } = req.body;
-      const assignation = await assignationService.fetchAssignation(new ObjectId(assignationId));
+      const { annotationsDiff, assignationId, documentId } = req.body;
+      const settings = settingsLoader.getSettings();
 
-      if (!new ObjectId(user._id).equals(assignation.userId)) {
-        throw new Error(
-          `User ${user._id.toHexString()} is trying to update a treatment that is not assigned to him/her`,
-        );
+      if (assignationId !== undefined) {
+        const assignation = await fetchAssignationOwnedBy(user, new ObjectId(assignationId));
+        res.status(201).json(await treatmentService.updateTreatment({ annotationsDiff, assignation, settings }));
+        return;
       }
 
-      const result = await treatmentService.updateTreatmentDuration(assignation.treatmentId);
-      res.status(201).json(result);
-    }),
-  );
-
-  app.post(
-    `${API_BASE_URL}/updateTreatmentForAssignationId`,
-    withAuth(['admin', 'annotator'], async (user, req, res) => {
-      const { annotationsDiff, assignationId } = req.body;
-      const assignation = await assignationService.fetchAssignation(new ObjectId(assignationId));
-
-      if (!new ObjectId(user._id).equals(assignation.userId)) {
-        throw new Error(
-          `User ${user._id.toHexString()} is trying to update a treatment that is not assigned to him/her`,
-        );
+      // Without assignation, the treatment is the one of the admin for the document
+      assertRole(user, ['admin']);
+      if (documentId === undefined) {
+        throw new HttpError(400, `assignationId or documentId is required`);
       }
-
-      const settings = settingsLoader.getSettings();
-      const result = await treatmentService.updateTreatment({
-        annotationsDiff,
-        assignation,
-        settings,
-      });
-      res.status(201).json(result);
-    }),
-  );
-
-  app.post(
-    `${API_BASE_URL}/updateTreatmentForDocumentId`,
-    withAuth(['admin'], async (user, req, res) => {
-      const { annotationsDiff, documentId } = req.body;
-      const settings = settingsLoader.getSettings();
       const result = await treatmentService.updateTreatmentForDocumentIdAndUserId(
-        {
-          annotationsDiff,
-          documentId: new ObjectId(documentId),
-          userId: new ObjectId(user._id),
-        },
+        { annotationsDiff, documentId: new ObjectId(documentId), userId: user._id },
         settings,
       );
       res.status(201).json(result);
@@ -542,7 +443,7 @@ function withAuth(
         email: currentUser.email,
       };
 
-      userModule.lib.assertPermissions(resolvedUser, permissions);
+      assertRole(resolvedUser, permissions);
 
       // Parse query parameters for GET requests (create a new parsed query object)
       if (req.method === 'GET' && Object.keys(req.query).length > 0) {
@@ -560,6 +461,28 @@ function withAuth(
       handleError(error, res, next);
     }
   };
+}
+
+function assertRole(user: userType, roles: Array<userType['role']>) {
+  if (!roles.includes(user.role)) {
+    throw new HttpError(403, `The user ${user._id.toHexString()} with role "${user.role}" is not allowed`);
+  }
+}
+
+async function assertDocumentIsAssignedTo(user: userType, documentId: ObjectId) {
+  try {
+    await assignationService.assertDocumentIsAssignatedToUser({ documentId, userId: user._id });
+  } catch {
+    throw new HttpError(403, `The document ${documentId.toHexString()} is not assigned to the user`);
+  }
+}
+
+async function fetchAssignationOwnedBy(user: userType, assignationId: ObjectId) {
+  const assignation = await assignationService.fetchAssignation(assignationId);
+  if (!user._id.equals(assignation.userId)) {
+    throw new HttpError(403, `The assignation ${assignationId.toHexString()} is not assigned to the user`);
+  }
+  return assignation;
 }
 
 function parseQuery(query: any): any {

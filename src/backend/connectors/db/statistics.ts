@@ -1,6 +1,7 @@
 import { Filter, ObjectId } from 'mongodb';
 import { statisticType } from '@src/core';
 import { mongo } from '../../utils';
+import { findById, lookupUsers } from './projection';
 
 const statistics = () => mongo.getDb().collection<statisticType>('statistics');
 
@@ -36,15 +37,7 @@ export async function findStatisticsWithUserNames(filter: Filter<statisticType>)
       }
     >([
       { $match: filter },
-      {
-        $lookup: {
-          from: 'users',
-          localField: 'treatmentsSummary.userId',
-          foreignField: '_id',
-          as: 'summaryUsers',
-          pipeline: [{ $project: { name: 1 } }],
-        },
-      },
+      lookupUsers({ localField: 'treatmentsSummary.userId', as: 'summaryUsers', projection: { name: 1 } }),
       {
         $set: {
           treatmentsSummary: {
@@ -56,15 +49,7 @@ export async function findStatisticsWithUserNames(filter: Filter<statisticType>)
                   in: {
                     $let: {
                       vars: {
-                        user: {
-                          $first: {
-                            $filter: {
-                              input: '$summaryUsers',
-                              as: 'user',
-                              cond: { $eq: ['$$user._id', '$$summary.userId'] },
-                            },
-                          },
-                        },
+                        user: findById('$summaryUsers', '$$summary.userId', 'user'),
                       },
                       in: {
                         $cond: [

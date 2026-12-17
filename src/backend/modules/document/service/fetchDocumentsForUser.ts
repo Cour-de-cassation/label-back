@@ -84,8 +84,8 @@ function buildFetchDocumentsForUser(checkCallAttempts: (identifier: string) => v
     } satisfies Filter<documentType>;
 
     const [oldest, newest] = await Promise.all([
-      findDocuments(filter, 50, { field: 'decisionMetadata.date', direction: 1 }),
-      findDocuments(filter, 50, { field: 'decisionMetadata.date', direction: -1 }),
+      findDocuments(filter, { limit: 50, sort: { field: 'decisionMetadata.date', direction: 1 } }),
+      findDocuments(filter, { limit: 50, sort: { field: 'decisionMetadata.date', direction: -1 } }),
     ]);
 
     const recentAndOldDocuments = [...oldest, ...newest];

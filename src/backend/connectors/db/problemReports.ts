@@ -1,6 +1,8 @@
 import { Filter, ObjectId } from 'mongodb';
-import { documentType, problemReportType, userType } from '@src/core';
+import { problemReportType, userType } from '@src/core';
 import { mongo } from '../../utils';
+import { documentRowProjection, documentRowType } from './documents';
+import { lookupUsers } from './projection';
 
 const problemReports = () => mongo.getDb().collection<problemReportType>('problemReports');
 
@@ -37,10 +39,7 @@ export async function findProblemReportsWithDetails() {
     .aggregate<{
       problemReport: problemReportType;
       user: Pick<userType, 'email' | 'name'>;
-      document: Pick<documentType, '_id' | 'documentNumber' | 'source' | 'publicationCategory' | 'route' | 'status'> & {
-        jurisdiction: documentType['decisionMetadata']['jurisdiction'];
-        appealNumber?: documentType['decisionMetadata']['appealNumber'];
-      };
+      document: documentRowType['document'];
     }>([
       { $replaceWith: { problemReport: '$$ROOT' } },
       {
@@ -49,30 +48,10 @@ export async function findProblemReportsWithDetails() {
           localField: 'problemReport.documentId',
           foreignField: '_id',
           as: 'document',
-          pipeline: [
-            {
-              $project: {
-                documentNumber: 1,
-                source: 1,
-                jurisdiction: '$decisionMetadata.jurisdiction',
-                appealNumber: '$decisionMetadata.appealNumber',
-                publicationCategory: 1,
-                route: 1,
-                status: 1,
-              },
-            },
-          ],
+          pipeline: [{ $project: documentRowProjection({ withReviewStatus: true }) }],
         },
       },
-      {
-        $lookup: {
-          from: 'users',
-          localField: 'problemReport.userId',
-          foreignField: '_id',
-          as: 'user',
-          pipeline: [{ $project: { _id: 0, email: 1, name: 1 } }],
-        },
-      },
+      lookupUsers({ localField: 'problemReport.userId', as: 'user', projection: { _id: 0, email: 1, name: 1 } }),
       { $unwind: '$document' },
       { $unwind: '$user' },
     ])
