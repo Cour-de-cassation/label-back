@@ -39,7 +39,7 @@ async function deleteDocumentsBySource(source: string, settings: settingsType) {
   await deleteNextBatch();
 
   async function deleteNextBatch(): Promise<void> {
-    const documents = await findDocuments({ source }, BATCH_SIZE);
+    const documents = await findDocuments({ source }, { limit: BATCH_SIZE });
     if (documents.length === 0) return;
 
     await documents.reduce(async (previous, document) => {

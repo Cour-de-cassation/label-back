@@ -18,15 +18,23 @@ async function fetchFilteredStatistics(filter: ressourceFilterType, settings: se
   return [...statistics, ...doneDocumentStatistics];
 
   async function computeStatisticsFromDoneDocuments() {
-    const documentsWithTreatments = await findDocumentsWithTreatments({ status: { $in: ['done', 'locked'] } });
-
-    const treatedDocuments = documentsWithTreatments.map(
-      ({ assignations, assignedUsers: _, treatments, ...document }) => ({
-        document,
-        treatments,
-        humanTreatments: treatmentModule.lib.extractHumanTreatments(treatments, assignations),
-      }),
+    // Necessary conditions only: the complete filter is applied by filterTreatedDocuments
+    const documentsWithTreatments = await findDocumentsWithTreatments(
+      {
+        status: { $in: ['done', 'locked'] },
+        ...(filter.publicationCategory ? { publicationCategory: filter.publicationCategory } : {}),
+        ...(filter.route ? { route: filter.route } : {}),
+        ...(filter.source ? { source: filter.source } : {}),
+        ...(filter.jurisdiction ? { 'decisionMetadata.jurisdiction': filter.jurisdiction } : {}),
+      },
+      { assignedUserId: filter.userId },
     );
+
+    const treatedDocuments = documentsWithTreatments.map(({ assignations, treatments, ...document }) => ({
+      document,
+      treatments,
+      humanTreatments: treatmentModule.lib.extractHumanTreatments(treatments, assignations),
+    }));
 
     const filteredTreatedDocuments = ressourceFilterModule.lib.filterTreatedDocuments({
       ressourceFilter: filter,

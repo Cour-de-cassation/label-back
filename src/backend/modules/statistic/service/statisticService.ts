@@ -1,7 +1,6 @@
 import { dateBuilder, ressourceFilterType, settingsType, statisticModule, userType } from '@src/core';
 import { logger } from '../../../utils';
 import { deleteStatistics, unsetStatisticsTreatmentsSummaryUserId } from '../../../connectors/db/statistics';
-import { documentService } from '../../document';
 import { fetchAvailableStatisticFilters } from './fetchAvailableStatisticFilters';
 import { fetchDocumentStatistics } from './fetchDocumentStatistics';
 import { fetchFilteredStatistics } from './fetchFilteredStatistics';
@@ -58,16 +57,6 @@ const statisticService = {
 
     const statistics = await fetchFilteredStatistics(filter, settings);
     return Object.values(statisticModule.lib.dailyCount(statistics));
-  },
-
-  async fetchSummary() {
-    return {
-      freeDocuments: await documentService.countFreeDocuments(),
-      pendingDocuments: await documentService.countPendingDocuments(),
-      savedDocuments: await documentService.countSavedDocuments(),
-      doneDocuments: await documentService.countDoneDocuments(),
-      lockedDocuments: await documentService.countLockedDocuments(),
-    };
   },
 };
 

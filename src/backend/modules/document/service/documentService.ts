@@ -3,22 +3,18 @@ import { buildCallAttemptsRegulator } from '../../../utils/callAttemptsRegulator
 import { logger } from '../../../utils';
 import { settingsLoader } from '../../../lib/settingsLoader';
 import {
-  countDocuments,
+  countDocumentsByStatus,
   deleteDocumentById,
   findDocument,
   findDocumentById,
   findDocuments,
-  findDocumentsProjection,
-  findPublishableDocuments,
-  findToBeConfirmedDocuments,
-  findUntreatedDocuments,
   updateDocumentById,
 } from '../../../connectors/db/documents';
 import { assignationService } from '../../assignation';
 import { problemReportService } from '../../problemReport';
 import { treatmentService } from '../../treatment';
 import { buildFetchDocumentsForUser } from './fetchDocumentsForUser';
-import { fetchTreatedDocuments } from './fetchTreatedDocuments';
+import { fetchDocumentRows, publicationCategoryLettersFilter } from './fetchDocumentRows';
 
 export { documentService };
 
@@ -34,26 +30,19 @@ const { checkCallAttempts } = buildCallAttemptsRegulator(
 const documentService = {
   assertDocumentIsPublishable,
   assertDocumentStatus,
-  countDoneDocuments: () => countDocumentsByStatus('done'),
-  countFreeDocuments: () => countDocumentsByStatus('free'),
-  countLockedDocuments: () => countDocumentsByStatus('locked'),
-  countPendingDocuments: () => countDocumentsByStatus('pending'),
-  countSavedDocuments: () => countDocumentsByStatus('saved'),
-  countToBeConfirmedDocuments: () => countDocumentsByStatus('toBeConfirmed'),
+  countDocumentsByStatus,
   deleteDocument,
   fetchAllDocumentsByIds,
   fetchAllExportableDocuments: () => findDocuments({ status: 'done' }),
   fetchAnonymizedDocumentText,
   fetchDocument: findDocumentById,
   fetchDocumentBySourceAndDocumentNumber,
+  fetchDocumentRows,
+  fetchDocumentStatus,
   fetchDocumentsForUser: buildFetchDocumentsForUser(checkCallAttempts),
   fetchDocumentsReadyToExport,
   fetchFreeDocumentsIds,
-  fetchPublishableDocuments,
   fetchPublishableDocumentsToExport,
-  fetchToBeConfirmedDocuments: findToBeConfirmedDocuments,
-  fetchTreatedDocuments,
-  fetchUntreatedDocuments: findUntreatedDocuments,
   resetDocument,
   resetDocumentReviewStatus,
   updateDocumentReviewStatus,
@@ -101,10 +90,6 @@ async function assertDocumentStatus({
     throw new Error(`The document status "${document.status}" does not match the following: "${status}"`);
   }
   return true;
-}
-
-async function countDocumentsByStatus(status: documentType['status']) {
-  return countDocuments({ status });
 }
 
 async function deleteDocument(id: documentType['_id']) {
@@ -158,31 +143,20 @@ async function fetchDocumentsReadyToExport(days: number) {
   return findDocuments({ status: 'done', updateDate: { $lt: dateBuilder.daysAgo(days) } });
 }
 
+async function fetchDocumentStatus(_id: documentType['_id']) {
+  return (await findDocumentById(_id, ['status'])).status;
+}
+
 async function fetchFreeDocumentsIds() {
-  const documents = await findDocumentsProjection({ status: 'free' }, ['_id']);
+  const documents = await findDocuments({ status: 'free' }, { projection: ['_id'] });
   return documents.map(({ _id }) => _id);
-}
-
-function buildPublicationCategoryLettersFilter(publicationCategoryLetters: string[]) {
-  return publicationCategoryLetters.map((publicationCategoryLetter) => ({
-    publicationCategory: { $in: [publicationCategoryLetter] },
-  }));
-}
-
-async function fetchPublishableDocuments() {
-  return findPublishableDocuments({
-    $or: [
-      { route: { $in: ['confirmation'] } },
-      ...buildPublicationCategoryLettersFilter(documentModule.lib.publicationHandler.getPublishedPublicationCategory()),
-    ],
-  });
 }
 
 async function fetchPublishableDocumentsToExport() {
   return findDocuments({
     status: 'done',
     $or: [
-      ...buildPublicationCategoryLettersFilter(documentModule.lib.publicationHandler.getPublishedPublicationCategory()),
+      ...publicationCategoryLettersFilter(documentModule.lib.publicationHandler.getPublishedPublicationCategory()),
       ...documentModule.lib.publicationHandler.getPrioritizedNACCodes().map((NACCode) => ({
         'decisionMetadata.NACCode': { $in: [NACCode] },
       })),

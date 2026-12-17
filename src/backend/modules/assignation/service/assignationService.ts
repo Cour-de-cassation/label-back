@@ -8,7 +8,6 @@ import {
   insertAssignation,
 } from '../../../connectors/db/assignations';
 import { deleteTreatmentById, deleteTreatments } from '../../../connectors/db/treatments';
-import { documentService } from '../../document';
 import { treatmentService } from '../../treatment';
 import { userService } from '../../user';
 
@@ -112,10 +111,5 @@ const assignationService = {
     }
 
     return assignationService.createAssignation({ documentId, userId });
-  },
-
-  async updateAssignationDocumentStatus(assignationId: assignationType['_id'], status: documentType['status']) {
-    const assignation = await getAssignation(assignationId);
-    return documentService.updateDocumentStatus(assignation.documentId, status);
   },
 };
